@@ -1,0 +1,152 @@
+# 工单导出数据契约 v1.0
+# 作用：描述一份"合格工单导出"应有的字段、取值域与时间一致性约束。
+# 审计器按字段别名把不同系统（Zendesk / 飞书 / 自研中台 / Excel 手工表）
+# 的列名归一化到标准字段，再执行校验。规则命中全部可回溯到具体行与字段。
+
+version: "1.0"
+
+# 标准字段 -> 可接受的导出列名（中英文均可，匹配时忽略大小写与首尾空格）
+fields:
+  ticket_id:
+    aliases: [ticket_id, ticket_no, id, 工单号, 单号, 工单编号]
+  customer:
+    aliases: [customer, customer_name, account, org, 客户, 客户名称, 公司, 租户]
+  priority:
+    aliases: [priority, 优先级, 紧急程度]
+  status:
+    aliases: [status, state, 状态, 工单状态]
+  channel:
+    aliases: [channel, source, 渠道, 来源]
+  category:
+    aliases: [category, type, issue_type, 分类, 问题类型, 类别]
+  owner:
+    aliases: [owner, assignee, agent, handler, 责任人, 处理人, 负责人, 工程师]
+  team:
+    aliases: [team, group, 团队, 处理组]
+  created_at:
+    aliases: [created_at, create_time, created, 建单时间, 创建时间, 提交时间]
+  first_response_at:
+    aliases: [first_response_at, first_reply_at, first_response, 首响时间, 首次响应时间, 第一次回复时间]
+  resolved_at:
+    aliases: [resolved_at, resolve_time, 解决时间]
+  closed_at:
+    aliases: [closed_at, close_time, 关闭时间, 结单时间]
+  updated_at:
+    aliases: [updated_at, update_time, last_update, 更新时间]
+  paused_minutes:
+    aliases: [paused_minutes, pause_minutes, paused_duration, 暂停时长分钟, 挂起分钟]
+  system_sla_status:
+    aliases: [system_sla_status, sla_status, recorded_sla, 系统sla状态, 系统SLA状态, sla达成]
+  subject:
+    aliases: [subject, title, 标题, 主题]
+  description:
+    aliases: [description, content, body, detail, 描述, 详情, 问题描述, 内容]
+  # 服务交付方式：用于区分远程运维与现场施工等不同统计范围（可选列，缺失按远程假设并提示核对）
+  delivery_type:
+    aliases: [delivery_type, service_type, service_mode, 服务方式, 交付方式, 服务类型, 现场类型]
+  # 实际处理工时（分钟）：取消单是否零工时、现场施工工时核对用
+  effort_minutes:
+    aliases: [effort_minutes, actual_effort_minutes, actual_effort, work_minutes,
+              实际工时分钟, 实际处理时长分钟, 处理工时, 工时分钟]
+  # 请求录入来源：补录/代理录入等场景首响不适用，不能据此判超时
+  request_source:
+    aliases: [request_source, entry_source, 录入来源, 请求来源, 工单来源]
+
+# 必填字段（缺失即 DQ-REQUIRED）。时间字段缺失按高严重度处理。
+required:
+  - ticket_id
+  - customer
+  - priority
+  - status
+  - created_at
+
+# 取值域（非法值命中 DQ-ENUM）
+enums:
+  priority: [P0, P1, P2, P3, P4]
+  status: [open, pending, resolved, closed, cancelled, canceled]
+  system_sla_status: [met, breached, pending, ""]
+
+# 时间字段解析后必须满足的先后顺序：later_field >= earlier_field
+time_order:
+  - [first_response_at, created_at]
+  - [resolved_at, first_response_at]
+  - [closed_at, resolved_at]
+  - [updated_at, closed_at]
+
+# 状态机约束：进入终态后不应再出现更新（除非显式 reopen，本契约用
+# updated_at 晚于 closed_at 视为"终态后回写"异常，命中 DQ-STATUS-CONFLICT）
+terminal_statuses: [closed]
+terminal_timestamp: closed_at
+
+# 责任人名册（可选）。配置 owners 文件后，owner 不在名册命中 DQ-OWNER。
+owners_file: null
+
+# 重复诉求聚类参数。相似度 = 0.55*Jaccard + 0.45*overlap（标题字符二元组）。
+# 实测不同诉求负样本通常 < 0.15，同主题不同措辞约 0.40 起，默认 0.38。
+duplicates:
+  min_similarity: 0.38
+  recurring_min_similarity: 0.45  # 跨月复发需更高置信度，避免短标题偶然相似误报
+  scope: same_customer   # same_customer | global
+  min_cluster_size: 2
+
+# 统计范围分类：把"非远程运维服务单"从客户发布口径中剥离，但内部必须留痕。
+# 分类优先级固定：通知 -> 取消 -> 现场 -> 未闭环 -> 远程已闭环。
+scope:
+  # 分类/标题命中这些词视为话题通知或自动消息（非服务工单）
+  notice_keywords: ["通知", "公告", "notice", "announcement"]
+  # 状态命中（大小写不敏感、子串匹配）视为取消单
+  cancelled_keywords: ["cancelled", "canceled", "取消"]
+  # 处理组前缀命中视为现场施工/上门服务
+  onsite_team_prefixes: ["现场", "onsite", "on-site", "field"]
+  # 服务方式/分类命中这些词视为现场
+  onsite_keywords: ["现场", "上门", "onsite", "on-site"]
+  # 录入来源命中视为补录/代理录入：首响不适用，不据此判超时
+  agent_entry_keywords: ["agent_entry", "agent entry", "补录", "代录", "手工录入"]
+
+# 客户版外发内容门禁：verify 子命令对渲染后的客户版做机械扫描。
+# 仅放真正不应出现在客户外发材料中的内部术语/字段/路径/编码；
+# 客户版只呈现服务结果与达标结论，命中即校验失败。
+customer_report:
+  forbidden_terms:
+    - "清洗"
+    - "剔除"
+    - "双源"
+    - "二次"
+    - "漏斗"
+    - "R1"
+    - "R2"
+    - "R3"
+    - "AGENT"
+    - "CANCELLED"
+    - "skipped"
+    - "覆盖率"
+    - "盲区"
+    - "笔误"
+    - "冲突"
+    - "遗留"
+    - "CSV"
+    - "JSON"
+    - "原始"
+    - "违约"
+    - "风险"
+    - "下载"
+    - "内部"
+    - "N/A"
+    - "ASSIGNED"
+    - "firstResponse"
+    - "createdAt"
+    - "actualEffort"
+    - "免责"
+    - "source_file"
+    - "opslens"
+    - "DQ-"
+    - "SLA-"
+    - "DUP-"
+  # 正则模式：单号、外部链接、未替换占位符等
+  forbidden_patterns:
+    - '[A-Z]{1,4}-\d{3,}'
+    - 'https?://'
+    - '\{\{'
+    - '<script'
+    - '<iframe'
+    - '<img'

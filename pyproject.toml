@@ -1,0 +1,9 @@
+[build-system]
+# 兼容 macOS 自带 Python 3.9 / 较老 pip：元数据放在 setup.py，
+# 老版本 pip 的 editable 安装会直接走 legacy setuptools，无需 PEP 660。
+requires = ["setuptools>=42", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]

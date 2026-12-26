@@ -1,0 +1,105 @@
+# SLA 策略与服务日历 v1.1
+# 作用：用"服务时钟"重算首响/解决耗时，区分真实违约与口径差异。
+# 所有时间按 naive 本地时间解释（默认 Asia/Shanghai），跨时区导出请先归一化。
+#
+# 一个文件内可维护多套服务日历 profile，用 CLI --calendar-profile 切换：
+#   workday-9-18  ：工作日 09:00-18:00 + 法定节假日/调休（默认，通用标准口径）
+#   service-7x12  ：每周 7 天 09:00-21:00（周末照常计时），P0/P1 走 7×24 连续时钟；
+#                   同时给出"平台优先级 -> SLA 等级"映射。
+# 两套 profile 各自维护独立的 policies，切换后报告中的口径说明同步变化。
+
+version: "1.1"
+default_profile: workday-9-18
+
+# ---------------------------------------------------------------- 默认 profile
+calendar:
+  timezone: "Asia/Shanghai"
+  # 每周营业时段；null 表示当天不营业。可按公司实际排班修改。
+  business_hours:
+    monday: ["09:00", "18:00"]
+    tuesday: ["09:00", "18:00"]
+    wednesday: ["09:00", "18:00"]
+    thursday: ["09:00", "18:00"]
+    friday: ["09:00", "18:00"]
+    saturday: null
+    sunday: null
+  # 法定节假日（不营业），按公司/客户日历维护
+  holidays:
+    - "2026-01-01"
+    - "2026-02-16"
+    - "2026-02-17"
+    - "2026-02-18"
+    - "2026-02-19"
+    - "2026-02-20"
+    - "2026-10-01"
+    - "2026-10-02"
+    - "2026-10-05"
+    - "2026-10-06"
+    - "2026-10-07"
+  # 调休上班日（周末但按工作日排班）
+  extra_workdays:
+    - "2026-02-14"
+    - "2026-02-28"
+    - "2026-10-10"
+
+# 各优先级目标（营业分钟）。clock 缺省为 window（按服务日历）；
+# 高优先级可显式声明 continuous（7×24 连续自然分钟，不扣除暂停）。
+policies:
+  P1:
+    first_response_minutes: 15
+    resolution_minutes: 240      # 4 小时
+  P2:
+    first_response_minutes: 30
+    resolution_minutes: 480    # 8 小时
+  P3:
+    first_response_minutes: 120 # 2 小时
+    resolution_minutes: 1440    # 24 小时
+  P4:
+    first_response_minutes: 240 # 4 小时
+    resolution_minutes: 2880    # 48 小时
+
+# ------------------------------------------------- 可选 profile：7×12 服务口径
+profiles:
+  service-7x12:
+    calendar:
+      timezone: "Asia/Shanghai"
+      # days=all 时每天使用同一窗口（周末与节假日照常计时）；
+      # 也可改回 business_hours 显式按星期配置。
+      days: all
+      start: "09:00"
+      end: "21:00"
+      holidays: []
+      extra_workdays: []
+    # 仅作口径说明：具体时钟以 policies.<level>.clock 为准
+    continuous_priorities: [P0, P1]
+    # 平台导出的优先级枚举 -> 内部 SLA 等级；未列出的优先级不套用目标
+    priority_map:
+      P0: P0
+      P1: P1
+      P2: P2
+      P3: P2   # 平台 P3（标准）按 SLA P2 考核
+      P4: P3   # 平台 P4（一般）按 SLA P3 考核
+    policies:
+      P0:
+        first_response_minutes: 10
+        resolution_minutes: 240
+        clock: continuous       # 7×24 连续时钟
+      P1:
+        first_response_minutes: 30
+        resolution_minutes: 480
+        clock: continuous
+      P2:
+        first_response_minutes: 30
+        resolution_minutes: 1440  # 2 个服务工作日 × 720 分钟
+        clock: window
+      P3:
+        first_response_minutes: 30
+        resolution_minutes: 3600 # 5 个服务工作日 × 720 分钟
+        clock: window
+
+# 工单暂停/挂起时间从服务时钟耗时中扣除（paused_minutes 列）。
+# continuous 时钟不扣除暂停（应急工单按自然时间考核）。
+pause_field: paused_minutes
+
+# 进行中的工单以该时间作为评估基准（CLI --as-of 可覆盖；默认取当前时间）
+default_as_of: null
